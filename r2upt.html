@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>ESP32-CAM MQTT Stream (Web)</title>
+  <script src="mqtt.min.js"></script>
+  <style>
+    body { font-family: sans-serif; display: flex; flex-direction: column; align-items: center; background: #121212; color: white; }
+    input, button { margin: 5px; padding: 8px; border-radius: 8px; border: none; }
+    input { width: 150px; }
+    button { background: #0078d7; color: white; cursor: pointer; }
+    button:hover { background: #005fa3; }
+    canvas { border: 1px solid #555; margin-top: 15px; background: black; }
+  </style>
+</head>
+<body>
+  <h2>ESP32-CAM MQTT Stream</h2>
+  <div>
+    <label>Host:</label> <input id="host" value="broker.emqx.io" />
+    <label>Port:</label> <input id="port" type="number" value="8083" />
+    <button onclick="connectMQTT()">Connect</button>
+  </div>
+  <canvas id="canvas"></canvas>
+
+  <script>
+    let client = null;
+    const HEADER_SIZE = 8; // 4 (uint32) + 2 (uint16) + 2 (uint16)
+    const frames = new Map();
+    let keepALive = 0; // frame_id -> array of chunks
+
+    function connectMQTT() {
+      const host = document.getElementById('host').value;
+      const port = document.getElementById('port').value;
+      const url = `ws://${host}:${port}/mqtt`;
+
+      client = mqtt.connect(url);
+
+      client.on('connect', () => {
+        console.log("✅ Connected to broker:", url);
+        client.subscribe("esp32/frame/#");
+        const payload = "1";
+        client.publish("esp32/keepAlive", payload);
+      });
+
+      client.on('message', (topic, payload) => {
+        handleFrameChunk(payload);
+      });
+
+      client.on('error', err => {
+        console.error("MQTT Error:", err);
+      });
+    }
+
+    function handleFrameChunk(buffer) {
+      const view = new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+      const frame_id = view.getUint32(0, true);
+      const chunk_id = view.getUint16(4, true);
+      const total_chunks = view.getUint16(6, true);
+      const chunk_data = buffer.slice(HEADER_SIZE);
+
+      if (!frames.has(frame_id)) {
+        frames.set(frame_id, Array(total_chunks).fill(null));
+      }
+
+      const chunks = frames.get(frame_id);
+      chunks[chunk_id] = chunk_data;
+
+      // Check if all chunks are received
+      if (chunks.every(c => c !== null)) {
+        // Concatenate chunks
+        const totalSize = chunks.reduce((acc, c) => acc + c.byteLength, 0);
+        const jpeg = new Uint8Array(totalSize);
+        let offset = 0;
+        for (const c of chunks) {
+          jpeg.set(c, offset);
+          offset += c.byteLength;
+        }
+
+        displayFrame(jpeg);
+        frames.delete(frame_id);
+      }
+    }
+
+    function displayFrame(jpegBytes) {
+      const blob = new Blob([jpegBytes], { type: 'image/jpeg' });
+      const img = new Image();
+      img.onload = function () {
+        const canvas = document.getElementById('canvas');
+        const ctx = canvas.getContext('2d');
+        canvas.width = img.width;
+        canvas.height = img.height;
+        ctx.drawImage(img, 0, 0);
+      };
+      img.src = URL.createObjectURL(blob);
+      
+      if(keepALive==200){
+       const payload = "1"; 
+       client.publish("esp32/keepAlive", payload);
+       keepALive = 0;
+      }
+      keepALive++;
+    }
+  </script>
+</body>
+</html>
